@@ -1,6 +1,5 @@
 # Hi 👋 My name is Jaydeep Pipaliya
-🌍 I'm based in Gujarat, India  
-✉️ You can contact me at [jbpipaliya71@gmail.com](mailto:jbpipaliya71@gmail.com)
+
 
 ---
 
