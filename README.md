@@ -1,25 +1,26 @@
-# Hi 👋 My name is Jaydeep Pipaliya
+<a href="https://github.com/jaydeep-pipaliya"><img src="img/hero.svg" width="100%" alt="Hi, I'm Jaydeep. Full-stack engineer. The human compiler: ideas in, shipped code out."></a>
 
+<p align="center">
+  <a href="https://x.com/jaydeeppipaliya"><img src="img/btn-x.svg" height="44" alt="X @jaydeeppipaliya"></a>
+  <a href="https://github.com/search?q=is%3Apr+is%3Amerged+author%3Ajaydeep-pipaliya+-user%3Ajaydeep-pipaliya&type=pullrequests"><img src="img/btn-prs.svg" height="44" alt="Merged pull requests"></a>
+  <a href="https://github.com/jaydeep-pipaliya?tab=repositories&type=source"><img src="img/btn-repos.svg" height="44" alt="Projects"></a>
+</p>
 
----
+<a href="https://github.com/search?q=is%3Apr+is%3Amerged+author%3Ajaydeep-pipaliya+-user%3Ajaydeep-pipaliya&type=pullrequests"><img src="img/upstream.svg" width="100%" alt="Pull requests I wrote that were merged into other people's repositories"></a>
+<a href="https://github.com/search?q=is%3Apr+is%3Amerged+author%3Ajaydeep-pipaliya+-user%3Ajaydeep-pipaliya&type=pullrequests&s=updated&o=desc"><img src="img/merges.svg" width="100%" alt="My latest merged pull requests"></a>
+<img src="img/terminal.svg" width="100%" alt="neofetch: role, location, stack and what I'm working on now">
 
-## 🛠️ Skills  
-![JavaScript](https://img.shields.io/badge/JavaScript-000?logo=javascript&logoColor=yellow)
-![React](https://img.shields.io/badge/React-000?logo=react&logoColor=61DAFB)
-![Next.js](https://img.shields.io/badge/Next.js-000?logo=next.js&logoColor=white)
-![Node.js](https://img.shields.io/badge/Node.js-000?logo=node.js&logoColor=green)
-![Express.js](https://img.shields.io/badge/Express.js-000?logo=express&logoColor=white)
-![MongoDB](https://img.shields.io/badge/MongoDB-000?logo=mongodb&logoColor=green)
-![Python](https://img.shields.io/badge/Python-000?logo=python&logoColor=white)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-000?logo=postgresql&logoColor=blue)
-![GraphQL](https://img.shields.io/badge/GraphQL-000?logo=graphql&logoColor=E10098)
-![AWS](https://img.shields.io/badge/AWS-000?logo=amazonaws&logoColor=orange)
-![Docker](https://img.shields.io/badge/Docker-000?logo=docker&logoColor=blue)
-![Kubernetes](https://img.shields.io/badge/Kubernetes-000?logo=kubernetes&logoColor=blue)
-![Linux](https://img.shields.io/badge/Linux-000?logo=linux&logoColor=yellow)
-![Figma](https://img.shields.io/badge/Figma-000?logo=figma&logoColor=red)
-![Tailwind CSS](https://img.shields.io/badge/Tailwind%20CSS-000?logo=tailwind-css&logoColor=38B2AC)
-![Material-UI](https://img.shields.io/badge/Material--UI-000?logo=mui&logoColor=white)
+<p>
+  <a href="https://github.com/jaydeep-pipaliya/inkmd"><img src="img/proj-inkmd.svg" width="49%" alt="inkmd: export Markdown to a styled PDF from VS Code"></a>
+  <a href="https://github.com/jaydeep-pipaliya/hostpilot"><img src="img/proj-hostpilot.svg" width="49%" alt="hostpilot: a desktop manager for /etc/hosts"></a>
+</p>
+<p>
+  <a href="https://github.com/jaydeep-pipaliya/taskflow"><img src="img/proj-taskflow.svg" width="49%" alt="taskflow: a serverless task manager on AWS"></a>
+  <a href="https://github.com/jaydeep-pipaliya/Linkedin-AI-Reply"><img src="img/proj-linkedin-ai-reply.svg" width="49%" alt="Linkedin-AI-Reply: AI-drafted replies in LinkedIn messages"></a>
+</p>
 
+<img src="img/stats.svg" width="100%" alt="My GitHub numbers for the last 12 months">
+<img src="img/heatmap.svg" width="100%" alt="Contributions per day, last 26 weeks">
+<img src="img/months.svg" width="100%" alt="Contributions per month, last 12 months">
 
----
+<p align="center"><sub>Every card is an SVG drawn by <a href="draw.py">draw.py</a> · the numbers are redrawn every night by a GitHub Action</sub></p>
