@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# Draws the profile README: every card in img/ (dark and light, wide and phone-width versions) and README.md itself,
-# from the config below and live GitHub data. Run: GH_TOKEN=... python draw.py  (pip install fonttools brotli).
-# A nightly GitHub Action reruns it.
+# Draws every card of the profile README into img/: the about cards from the config below, the rest from live GitHub data.
+# Run: GH_TOKEN=... python draw.py   (pip install fonttools brotli). A GitHub Action reruns it every night and commits img/.
 import base64, datetime as dt, html, io, json, logging, math, os, re, subprocess, urllib.parse, urllib.request
+from collections import defaultdict
 from fontTools import subset
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
@@ -10,47 +10,31 @@ logging.getLogger('fontTools').setLevel(logging.ERROR)
 
 # ---------------------------------------------------------------- about me (edit freely)
 LOGIN = 'jaydeep-pipaliya'
-NAME = 'Jaydeep Pipaliya'
+FIRST = 'Jaydeep'
 X_HANDLE = 'jaydeeppipaliya'
-INTRO = 'Full-stack engineer in Surat, India.'
-ABOUT = ('I build web products end to end, from the React front to the Node.js and Python behind it. Most of my open '
-         'source work is on TV and streaming apps: Nuvio on webOS and Tizen, and vega-app on Android.')
-NOW = ['Making the Nuvio TV app fast and stable on webOS and Tizen',
-       'Shipping search and player features to vega-app',
-       'Fixing large Docker container lists in pangolin and newt']
-FACTS = [('Frontend', 'React, Next.js, TypeScript, Tailwind CSS, MUI'),
-         ('Backend', 'Node.js, Express, GraphQL, Python'),
-         ('Data', 'PostgreSQL, MongoDB'),
-         ('Infra', 'AWS, Docker, Kubernetes, Linux'),
-         ('Design', 'Figma')]
-PROJECTS = [('inkmd', 'VS Code extension', 'Right-click any Markdown file in VS Code and get a styled PDF, with GitHub typography and highlighted code.'),
-            ('hostpilot', 'Desktop app', 'A calm UI for /etc/hosts on macOS and Linux, with tags, instant search and a backup before every save.'),
-            ('taskflow', 'AWS serverless', 'Task manager on React, Lambda, DynamoDB and Cognito, deployed by GitHub Actions through Serverless.'),
-            ('Linkedin-AI-Reply', 'Chrome extension', 'Adds an AI button to LinkedIn messages that drafts a reply from your prompt and inserts it in one click.')]
-REGULAR = 10   # repos where at least this many PRs were merged count as "regular contributor"
+TAGLINE = 'Full-stack engineer. I build AI agents and fix the open source tools I use.'
+CHIPS = [('full-stack engineer', True), ('AI agents', False), ('{prs} PRs merged upstream', False)]
+STICKER = '@' + X_HANDLE
+WHOAMI = ['jaydeep · full-stack engineer · AI agents', 'I build AI agents and the products around them.']
+NOW = ['building AI agents and the tools they call',
+       'making the Nuvio TV app fast on webOS and Tizen',
+       'shipping search and player features to vega-app',
+       '{prs} pull requests merged into other people’s repos']
+BANNER = ('Code I wrote that now lives in other people’s repos. Most of it goes into TV and streaming apps,',
+          'the rest is fixes for tools I use, from AI SDKs to self-hosted infra.')
 
-# ---------------------------------------------------------------- look: flat, two themes, red means "merged pull requests"
-THEMES = {'':       dict(BG='#131312', INK='#f2f0ec', SUB='#a19e98', RULE='#2b2a27', RED='#ff5a4e', ON_RED='#131312'),
-          '-light': dict(BG='#ffffff', INK='#1b1a18', SUB='#5f5b55', RULE='#e2dfd9', RED='#d63a2a', ON_RED='#ffffff')}
-BG = INK = SUB = RULE = RED = ON_RED = ''                                # set per theme by use()
-W, L, R, NARROW, BODY, CAP, DATA = 1200, 48, 1152, False, 19.5, 18.5, 16 # set per layout by layout()
-SANS = 'fonts/FamiljenGrotesk.woff2'                                     # variable weight, 400–700
-MONO = 'fonts/IBMPlexMono-400.woff2'                                     # numbers, dates, line counts only
+# ---------------------------------------------------------------- look
+BG, DOTS, EDGE, TILE, TILE_EDGE = '#0e0e11', '#1e1e25', '#26262d', '#15151a', '#2c2c34'
+INK, SUB, SUB2, MUTE = '#f1f1ec', '#b9b9c0', '#9d9da5', '#7f7f88'
+YEL, ON_YEL = '#fff500', '#0e0e11'
+HEAT = [('#17171c', ''), ('#3a380f', '#d8d39a'), ('#6e6a12', '#f1f1ec'), ('#b8b20c', ON_YEL), (YEL, ON_YEL)]
+FONTS = {'s': ('SG', 'fonts/SchibstedGrotesk.woff2'), 'm': ('JB', 'fonts/JetBrainsMono.woff2')}
 SEARCH = f'is:pr is:merged author:{LOGIN} -user:{LOGIN}'
-SEARCH_URL = 'https://github.com/search?' + urllib.parse.urlencode({'q': SEARCH, 'type': 'pullrequests'})
-PHONE = '(max-width: 600px)'                                             # when README serves the narrow cards
-
-def use(theme): globals().update(THEMES[theme])
-def layout(narrow):
-    """Wide cards ship at about 0.65x in GitHub's column, phone cards at about 0.56x; these sizes keep text at 12px or more."""
-    globals().update(dict(W=640, L=32, R=608, NARROW=True, BODY=22, CAP=21.5, DATA=18) if narrow
-                     else dict(W=1200, L=48, R=1152, NARROW=False, BODY=19.5, CAP=18.5, DATA=16))
+search_url = lambda q=SEARCH: 'https://github.com/search?' + urllib.parse.urlencode({'q': q, 'type': 'pullrequests'})
 
 T = lambda s: html.escape(str(s), quote=False)
 A = lambda s: html.escape(str(s))
 fmt = lambda n: f'{n:,}'
-day = lambda d: f'{d.day} {d:%b}'
-plural = lambda n, w: f'{n} {w}{"" if n == 1 else "s"}'
 
 def k(n):
     if n < 1000: return str(n)
@@ -58,72 +42,40 @@ def k(n):
     return f'{round(n / 1000)}k'
 
 _metrics = {}
-def tw(text, size, fam='s', wght=400):
-    """Exact advance width of text in the embedded font, so layouts never collide."""
+def tw(text, size, fam='s', wght=400, ls=0.0):
+    """Exact advance width of text in the embedded font, so nothing collides."""
     if (fam, wght) not in _metrics:
-        f = instancer.instantiateVariableFont(TTFont(SANS), {'wght': wght}) if fam == 's' else TTFont(MONO)
+        f = instancer.instantiateVariableFont(TTFont(FONTS[fam][1]), {'wght': wght})
         _metrics[fam, wght] = (f.getBestCmap(), f['hmtx'].metrics, f['head'].unitsPerEm)
     cmap, hmtx, upm = _metrics[fam, wght]
-    return sum(hmtx[cmap.get(ord(c), cmap[0x3f])][0] for c in text) * size / upm
+    return sum(hmtx[cmap.get(ord(c), cmap[0x3f])][0] for c in text) * size / upm + ls * len(text)
 
-def clip(text, size, width, fam='s', wght=400):
-    if tw(text, size, fam, wght) <= width: return text
-    while text and tw(text + '…', size, fam, wght) > width: text = text[:-1]
-    return text.rstrip(' ,.:-') + '…'
+HEAD = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="{a}">
+<title>{a}</title>
+<style>
+/*FONTS*/
+.s{{font-family:'SG',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif}}
+.m{{font-family:'JB',ui-monospace,SFMono-Regular,Menlo,monospace}}
+.up{{animation:up .7s cubic-bezier(.2,.8,.2,1) both}}
+@keyframes up{{from{{opacity:0;transform:translateY(12px)}}}}
+{css}
+@media (prefers-reduced-motion:reduce){{*{{animation:none!important}}}}
+</style>
+'''
+OUT = {}
+def svg(name, w, h, aria, body, css=''):
+    OUT[name] = HEAD.format(w=w, h=h, a=A(aria), css=css) + body + '\n</svg>\n'
 
-def wrap(text, size, width, fam='s', wght=400, balanced=True):
-    """Greedy wrap, then narrowed until the lines are as even as the line count allows (no orphans)."""
-    def greedy(w):
-        lines = ['']
-        for word in text.split():
-            t = f'{lines[-1]} {word}'.strip()
-            if lines[-1] and tw(t, size, fam, wght) > w: lines.append(word)
-            else: lines[-1] = t
-        return lines
-    lines = greedy(width)
-    if not balanced or len(lines) == 1: return lines
-    lo, hi = width / 2, width
-    for _ in range(18):
-        mid = (lo + hi) / 2
-        if len(greedy(mid)) > len(lines): lo = mid
-        else: hi = mid
-    return greedy(hi)
+def card(w, h):
+    return (f'<defs><pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="{DOTS}"/></pattern></defs>'
+            f'<rect width="{w}" height="{h}" rx="22" fill="{BG}"/><rect width="{w}" height="{h}" rx="22" fill="url(#dots)"/>'
+            f'<rect x=".5" y=".5" width="{w - 1}" height="{h - 1}" rx="21.5" fill="none" stroke="{EDGE}"/>')
 
-def txt(x, y, s, size, color, fam='s', w=400, anchor='start', ls=0):
-    return (f'<text x="{x:.1f}" y="{y:.1f}" class="{fam}" font-size="{size}"' + (f' font-weight="{w}"' if w != 400 else '')
-            + (f' letter-spacing="{ls}"' if ls else '') + f' fill="{color}"' + (f' text-anchor="{anchor}"' if anchor != 'start' else '') + f'>{T(s)}</text>')
-
-def repo_name(x, y, full, size, room, w=600):
-    """owner/name with the owner quiet and the repo name in ink."""
-    text = clip(full, size, room, 's', w)
-    cut = min(len(full.split('/')[0]) + 1, len(text))
-    return (f'<text x="{x:.1f}" y="{y:.1f}" class="s" font-size="{size}"><tspan fill="{SUB}">{T(text[:cut])}</tspan>'
-            f'<tspan fill="{INK}" font-weight="{w}">{T(text[cut:])}</tspan></text>'), tw(text, size, 's', w)
-
+def delay(s): return f'style="animation-delay:{s:.2f}s"'
 def star(cx, cy, r, fill):
     pts = ' '.join(f'{cx + (r if i % 2 == 0 else r * .45) * math.cos(-math.pi / 2 + i * math.pi / 5):.1f},'
                    f'{cy + (r if i % 2 == 0 else r * .45) * math.sin(-math.pi / 2 + i * math.pi / 5):.1f}' for i in range(10))
     return f'<polygon points="{pts}" fill="{fill}"/>'
-
-def stars_at(x, y, n): return star(x + 6, y - 5.5, 6, SUB) + txt(x + 17, y, k(n), DATA, SUB, 'm')
-def stars_w(n): return 17 + tw(k(n), DATA, 'm')
-
-def arrow(x, y, s, color, sw=1.7):
-    """North-east arrow, drawn, with its top-left corner at x,y."""
-    return (f'<path d="M{x:.1f} {y + s:.1f}L{x + s:.1f} {y:.1f}M{x + s * .3:.1f} {y:.1f}H{x + s:.1f}V{y + s * .7:.1f}" fill="none" '
-            f'stroke="{color}" stroke-width="{sw}" stroke-linecap="round" stroke-linejoin="round"/>')
-
-def rule(x1, y, x2): return f'<line x1="{x1:.1f}" y1="{y + .5:.1f}" x2="{x2:.1f}" y2="{y + .5:.1f}" stroke="{RULE}"/>'
-def vrule(x, y1, y2): return f'<line x1="{x + .5:.1f}" y1="{y1:.1f}" x2="{x + .5:.1f}" y2="{y2:.1f}" stroke="{RULE}"/>'
-def card(w, h, x=0): return f'<rect x="{x + .5}" y=".5" width="{w - 1}" height="{h - 1}" rx="14" fill="{BG}" stroke="{RULE}"/>'
-def title(text): return txt(L, 72, text, 32, INK, w=600, ls=-.5)
-
-OUT, THEME = {}, ''
-def svg(name, w, h, aria, body):
-    OUT[name + ('-narrow' if NARROW else '') + THEME] = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h:.0f}" width="{w}" height="{h:.0f}" role="img" aria-label="{A(aria)}">\n'
-        f'<title>{T(aria)}</title>\n<style>/*FONTS*/\n.s{{font-family:\'FG\',-apple-system,\'Segoe UI\',Helvetica,Arial,sans-serif}}\n'
-        f'.m{{font-family:\'PM\',ui-monospace,SFMono-Regular,Menlo,monospace}}</style>\n{body}\n</svg>\n')
 
 # ---------------------------------------------------------------- live data
 TOKEN = os.environ.get('GH_TOKEN') or subprocess.run(['gh', 'auth', 'token'], capture_output=True, text=True).stdout.strip()
@@ -135,239 +87,222 @@ def gql(query, **variables):
     if out.get('errors'): raise SystemExit(out['errors'])
     return out['data']
 
-me = gql('query($login: String!) { user(login: $login) { createdAt %s } }'
-         % ' '.join(f'p{i}: repository(name: "{p[0]}") {{ stargazerCount pushedAt primaryLanguage {{ name }} }}' for i, p in enumerate(PROJECTS)),
-         login=LOGIN)['user']
+cal = gql('query($login: String!) { user(login: $login) { contributionsCollection { contributionCalendar { totalContributions '
+          'weeks { contributionDays { date contributionCount } } } } } }', login=LOGIN)['user']['contributionsCollection']['contributionCalendar']
 
 prs, after = [], None
 while True:
     page = gql('''query($q: String!, $after: String) { search(query: $q, type: ISSUE, first: 100, after: $after) {
       pageInfo { hasNextPage endCursor }
-      nodes { ... on PullRequest { title mergedAt additions deletions repository { nameWithOwner stargazerCount owner { login } } } } } }''',
-               q=SEARCH, after=after)['search']
+      nodes { ... on PullRequest { mergedAt repository { nameWithOwner name stargazerCount } } } } }''', q=SEARCH, after=after)['search']
     prs += page['nodes']
     if not page['pageInfo']['hasNextPage']: break
     after = page['pageInfo']['endCursor']
-prs.sort(key=lambda p: p['mergedAt'], reverse=True)
-
 repos = {}
 for p in prs:
     repos.setdefault(p['repository']['nameWithOwner'], {**p['repository'], 'prs': 0})['prs'] += 1
-regular = sorted((r for r in repos.values() if r['prs'] >= REGULAR), key=lambda r: -r['prs'])
-fixes = sorted((r for r in repos.values() if r['prs'] < REGULAR), key=lambda r: -r['stargazerCount'])
-n_prs, n_repos = len(prs), len(repos)
-up_stars = sum(r['stargazerCount'] for r in repos.values())
-adds, dels = sum(p['additions'] for p in prs), sum(p['deletions'] for p in prs)
-famous = [r['owner']['login'] for r in fixes[:3]]
-since = dt.date.fromisoformat(me['createdAt'][:10])
-today = dt.datetime.now(dt.timezone.utc).date()
-PROOF = f'{n_prs} of my pull requests are merged into projects I don’t own, including {famous[0]}, {famous[1]} and {famous[2]}.'
+by_prs = sorted(repos.values(), key=lambda r: -r['prs'])
+by_stars = sorted(repos.values(), key=lambda r: -r['stargazerCount'])
+n_prs = len(prs)
+first_merge = min(dt.date.fromisoformat(p['mergedAt'][:10]) for p in prs)
 
-# ---------------------------------------------------------------- hero: name, then one plain sentence with the proof
+weeks = [[(dt.date.fromisoformat(d['date']), d['contributionCount']) for d in w['contributionDays']] for w in cal['weeks']]
+days = [d for w in weeks for d in w]
+today = days[-1][0]
+day = lambda d: f'{d.day} {d:%b %Y}'
+stamp = f'redrawn every night · {day(today)}'
+months = defaultdict(int)
+for d, n in days: months[d.year, d.month] += n
+mkeys = sorted(months)[-12:]
+this_month = (today.year, today.month)
+peak = max((m for m in mkeys if m != this_month), key=months.get)
+mdate = lambda m: dt.date(m[0], m[1], 1)
+best_day, best_n = max(days, key=lambda d: d[1])
+
+# ---------------------------------------------------------------- hero
+MARK = f'''<rect x="50" y="20" width="100" height="160" rx="22" fill="none" stroke="{INK}" stroke-width="9"/>
+<rect x="68" y="40" width="28" height="8" rx="2" fill="{YEL}"/><rect x="104" y="40" width="28" height="8" rx="2" fill="{INK}"/>
+<text x="100" y="142" class="s" font-size="66" font-weight="800" letter-spacing="-3" fill="{INK}" text-anchor="middle">jp</text>'''
+
 def hero():
-    size, pitch = (60, 36) if NARROW else (86, 40)
-    lines = [(t, INK) for t in wrap(INTRO, 28, R - L)] + [(t, SUB) for t in wrap(PROOF, 28, R - L)]
-    top = 64 + size * .9
-    body = txt(L - 3, top, NAME, size, INK, w=600, ls=-.03 * size)
-    body += ''.join(txt(L, top + 66 + i * pitch, t, 28, c) for i, (t, c) in enumerate(lines))
-    H = top + 66 + (len(lines) - 1) * pitch + 56
-    svg('hero', W, H, f'{NAME}. {INTRO} {PROOF}', card(W, H) + body)
+    W, H, size, ls = 1200, 300, 68, -2.4
+    hx = 206 + tw('Hi, I’m', size, 's', 800, ls) + 12
+    nw = tw(FIRST, size, 's', 800, ls) - ls
+    chips, x = [], 208
+    for i, (raw, hot) in enumerate(CHIPS):
+        t = raw.format(prs=n_prs)
+        cw = tw(t, 14, 'm') + 30
+        chips.append(f'<g class="up" {delay(.45 + i * .08)}><rect x="{x}" y="214" width="{cw:.1f}" height="36" rx="18" fill="#15151a" stroke="{YEL if hot else TILE_EDGE}"/>'
+                     f'<text x="{x + 15}" y="237" class="m" font-size="14" fill="{INK}">{T(t)}</text></g>')
+        x += cw + 12
+    sw = tw(STICKER, 19, 'm', 700) + 34
+    css = '.st{transform-box:fill-box;transform-origin:center;animation:st .6s cubic-bezier(.34,1.56,.64,1) .7s both}@keyframes st{from{opacity:0;transform:rotate(-14deg) scale(.6)}}'
+    svg('hero', W, H, f'Hi, I’m {FIRST}. {TAGLINE}', card(W, H) + f'''
+<g class="up" transform="translate(40,52) scale(.72)">{MARK}</g>
+<text x="206" y="118" class="s up" font-size="{size}" font-weight="800" letter-spacing="{ls}" fill="{INK}" {delay(.1)}>Hi, I’m</text>
+<rect x="{hx:.1f}" y="60" width="{nw + 24:.1f}" height="76" rx="12" fill="{YEL}" class="up" {delay(.2)}/>
+<text x="{hx + 12:.1f}" y="118" class="s up" font-size="{size}" font-weight="800" letter-spacing="{ls}" fill="{ON_YEL}" {delay(.2)}>{T(FIRST)}</text>
+<text x="208" y="176" class="s up" font-size="23" fill="{SUB}" {delay(.3)}>{T(TAGLINE)}</text>
+{"".join(chips)}
+<g class="st"><g transform="rotate(-4 {1128 - sw / 2:.0f} 70)"><rect x="{1128 - sw:.1f}" y="44" width="{sw:.1f}" height="50" rx="10" fill="{YEL}"/>
+<text x="{1128 - sw / 2:.1f}" y="76" class="m" font-size="19" font-weight="700" fill="{ON_YEL}" text-anchor="middle">{T(STICKER)}</text></g></g>''', css)
 
-# ---------------------------------------------------------------- link buttons; each carries its own right margin so the row needs no spaces
-def button(name, text, sub, primary, gap=12):
-    lw, sw_ = tw(text, 16.5, 's', 500), (tw(sub, 16.5, 's') + 9 if sub else 0)
-    w = round(20 + lw + sw_ + 14 + 12 + 20)
-    fg, sc, bg, bd = (ON_RED, ON_RED, RED, RED) if primary else (INK, SUB, BG, RULE)
-    svg(name, w + gap, 46, f'{text} {sub}'.strip(), f'''<rect x=".5" y=".5" width="{w - 1}" height="45" rx="10" fill="{bg}" stroke="{bd}"/>
-<text x="20" y="29" class="s" font-size="16.5" font-weight="500" fill="{fg}">{T(text)}{f'<tspan font-weight="400" fill="{sc}" dx="9">{T(sub)}</tspan>' if sub else ''}</text>
-{arrow(w - 32, 17, 11, fg)}''')
+# ---------------------------------------------------------------- link buttons
+def button(name, label, sub, hot):
+    bw = round(tw(label, 17, 'm', 700) + (tw(sub, 14, 'm') + 14 if sub else 0) + 44)
+    fg, bg, bd = (ON_YEL, YEL, YEL) if hot else (INK, '#15151a', TILE_EDGE)
+    svg(name, bw, 46, f'{label} {sub}'.strip(), f'''<rect x="1" y="1" width="{bw - 2}" height="44" rx="12" fill="{bg}" stroke="{bd}"/>
+<text x="22" y="29" class="m" font-size="17" font-weight="700" fill="{fg}">{T(label)}{f'<tspan font-weight="400" fill="{"#3d3b12" if hot else SUB2}" font-size="14" dx="14">{T(sub)}</tspan>' if sub else ''}</text>''')
 
-# ---------------------------------------------------------------- open source: the centre of the page
+# ---------------------------------------------------------------- stats: three tiles
+def stats():
+    yr = [(d, n) for d, n in days if d > today - dt.timedelta(days=365)]
+    bd_day, bd_n = max(yr, key=lambda x: x[1])
+    tiles = [(fmt(cal['totalContributions']), ['contributions in', 'the last year'], True),
+             (fmt(months[peak]), ['my most productive month,', mdate(peak).strftime('%B %Y')], False),
+             (fmt(bd_n), ['my record for a single day,', day(bd_day)], False)]
+    out = []
+    for i, (big, small, hot) in enumerate(tiles):
+        x = 48 + i * 376
+        fg, sc, bg = (ON_YEL, '#3d3b12', YEL) if hot else (INK, SUB2, TILE)
+        out.append(f'''<g class="up" {delay(.15 + i * .1)}><rect x="{x}" y="108" width="352" height="168" rx="16" fill="{bg}" stroke="{YEL if hot else EDGE}"/>
+<text x="{x + 22}" y="182" class="s" font-size="66" font-weight="800" letter-spacing="-2.4" fill="{fg}">{big}</text>
+<text x="{x + 22}" y="220" class="m" font-size="14" fill="{sc}">{T(small[0])}</text><text x="{x + 22}" y="242" class="m" font-size="14" fill="{sc}">{T(small[1])}</text></g>''')
+    svg('stats', 1200, 316, f'On GitHub: {tiles[0][0]} contributions in the last year, {tiles[1][0]} in my most productive month, {tiles[2][0]} as my record for a single day.',
+        card(1200, 316) + f'''
+<text x="48" y="72" class="s up" font-size="34" font-weight="800" letter-spacing="-1" fill="{INK}">On GitHub</text>
+<text x="1152" y="70" class="m up" font-size="14" fill="{MUTE}" text-anchor="end">{stamp}</text>
+{"".join(out)}''')
+
+# ---------------------------------------------------------------- two half cards: where most of my merged PRs go
+def top_repos():
+    for i, r in enumerate(by_prs[:2]):
+        share = r['prs'] / n_prs
+        bw = max(8, 484 * share)
+        label = clip_mono(r['nameWithOwner'].upper(), 14, 340)
+        svg(f'top-{i + 1}', 580, 230, f'{r["prs"]} pull requests merged into {r["nameWithOwner"]}, {share:.0%} of all {n_prs}. View them.',
+            card(580, 230) + f'''
+<text x="48" y="60" class="m up" font-size="14" font-weight="600" fill="{SUB2}" letter-spacing=".5">{T(label)}</text>
+<text x="46" y="128" class="s up" font-size="64" font-weight="800" letter-spacing="-2.4" fill="{INK}" {delay(.1)}>{r['prs']}<tspan class="m" font-size="18" font-weight="400" letter-spacing="0" fill="{SUB2}" dx="14">PRs merged</tspan></text>
+<rect x="48" y="152" width="484" height="10" rx="5" fill="#1d1d23"/><rect x="48" y="152" width="{bw:.1f}" height="10" rx="5" fill="{YEL}" class="bar"/>
+<text x="48" y="194" class="m" font-size="14" fill="{MUTE}">{share:.0%} of all {n_prs} merged pull requests</text>
+<g class="up" {delay(.5)}><rect x="436" y="40" width="96" height="36" rx="10" fill="{YEL}"/><text x="484" y="64" class="m" font-size="15" font-weight="700" fill="{ON_YEL}" text-anchor="middle">view →</text></g>''',
+            '.bar{transform-box:fill-box;transform-origin:left;animation:gr 1.2s cubic-bezier(.2,.8,.2,1) .4s both}@keyframes gr{from{transform:scaleX(0)}}')
+
+def clip_mono(text, size, width):
+    while tw(text, size, 'm', 600) > width: text = text[:-2] + '…'
+    return text
+
+# ---------------------------------------------------------------- heatmap: the last 26 weeks, one cell per day with its count
+def heatmap():
+    last = weeks[-26:]
+    vals = sorted(n for w in last for _, n in w if n)
+    cuts = [vals[int(len(vals) * f)] for f in (.25, .5, .75)] if vals else [1, 2, 3]
+    cells, labels, seen = [], [], set()
+    for ci, w in enumerate(last):
+        x = 48 + ci * 42.4
+        for d, n in w:
+            if d.month not in seen and (d.day <= 7 or ci == 0):
+                seen.add(d.month)
+                labels.append(f'<text x="{x:.1f}" y="112" class="m" font-size="14" fill="{SUB2}">{d:%b}</text>')
+            y = 128 + ((d.weekday() + 1) % 7) * 42.4
+            bg, fg = HEAT[0] if not n else HEAT[1 + sum(n > c for c in cuts)]
+            cells.append(f'<g class="pop" {delay(ci * .025)}><rect x="{x:.1f}" y="{y:.1f}" width="38" height="38" rx="7" fill="{bg}"/>'
+                         + (f'<text x="{x + 19:.1f}" y="{y + 24:.1f}" class="m" font-size="{12 if n < 100 else 11}" font-weight="600" fill="{fg}" text-anchor="middle">{n}</text>' if n else '') + '</g>')
+    six = sum(n for w in last for _, n in w)
+    legend = ''.join(f'<rect x="{1000 + i * 22}" y="453" width="16" height="16" rx="4" fill="{c}"/>' for i, (c, _) in enumerate(HEAT))
+    svg('heatmap', 1200, 490, f'{fmt(six)} contributions in the last 6 months, shown per day.', card(1200, 490) + f'''
+<text x="48" y="72" class="s up" font-size="34" font-weight="800" letter-spacing="-1" fill="{YEL}">{fmt(six)}<tspan fill="{INK}" font-size="22" font-weight="600" letter-spacing="0" dx="10">contributions in the last 6 months</tspan></text>
+{"".join(labels)}{"".join(cells)}
+<text x="48" y="466" class="m" font-size="14" fill="{MUTE}">contributions per day</text>
+<text x="990" y="466" class="m" font-size="14" fill="{MUTE}" text-anchor="end">less</text>{legend}<text x="1112" y="466" class="m" font-size="14" fill="{MUTE}">more</text>''',
+        '.pop{transform-box:fill-box;transform-origin:center;animation:pop .45s cubic-bezier(.34,1.56,.64,1) both}@keyframes pop{from{opacity:0;transform:scale(.4)}}')
+
+# ---------------------------------------------------------------- months: the last 12 months as bars, the current one marked "so far"
+def months_card():
+    top = max(months[m] for m in mkeys) or 1
+    bars = []
+    for i, m in enumerate(mkeys):
+        n = months[m]; h = max(3, 190 * n / top); x = 48 + i * 92.5; y = 300 - h
+        hot = m == peak
+        bars.append(f'''<rect x="{x + 12:.1f}" y="{y:.1f}" width="66" height="{h:.1f}" rx="6" fill="{YEL if hot else '#2e2e36'}" class="bar" {delay(.1 + i * .06)}/>
+<text x="{x + 45:.1f}" y="{y - 10:.1f}" class="m up" font-size="14" font-weight="600" fill="{YEL if hot else '#d9d9d4'}" text-anchor="middle" {delay(.5 + i * .06)}>{fmt(n)}</text>
+<text x="{x + 45:.1f}" y="326" class="m" font-size="14" fill="{SUB2}" text-anchor="middle">{mdate(m):%b}</text>'''
+                    + (f'<text x="{x + 45:.1f}" y="346" class="m" font-size="12" fill="{MUTE}" text-anchor="middle">so far</text>' if m == this_month else ''))
+    low = min(months[m] for m in mkeys if m != this_month)
+    svg('months', 1200, 370, f'Contributions per month over the last 12 months, from {low} to {fmt(months[peak])}.', card(1200, 370) + f'''
+<text x="48" y="72" class="s up" font-size="34" font-weight="800" letter-spacing="-1" fill="{INK}">From {low} to <tspan fill="{YEL}">{fmt(months[peak])}</tspan> a month</text>
+<line x1="48" y1="300.5" x2="1152" y2="300.5" stroke="{EDGE}"/>
+{"".join(bars)}''', '.bar{transform-box:fill-box;transform-origin:bottom;animation:gr .9s cubic-bezier(.2,.8,.2,1) both}@keyframes gr{from{transform:scaleY(0)}}')
+
+# ---------------------------------------------------------------- terminal: whoami and what I'm doing now
+def terminal():
+    lines = [('$', 'whoami', 'p'), ('', WHOAMI[0], 'b'), ('', WHOAMI[1], 'o'), ('$', 'cat now.txt', 'p')] + [('→', t.format(prs=n_prs), 'n') for t in NOW]
+    y, out = 112, []
+    for i, (p, t, kind) in enumerate(lines):
+        if kind == 'p' and i: y += 12
+        pc = YEL if p == '$' else MUTE
+        tc = {'p': INK, 'b': INK, 'o': SUB, 'n': '#d9d9d4'}[kind]
+        fw = '700' if kind in 'pb' else '400'
+        out.append(f'<g class="ty" {delay(.4 + i * .35)}>' + (f'<text x="64" y="{y}" class="m" font-size="18" font-weight="700" fill="{pc}">{p}</text>' if p else '')
+                   + f'<text x="{90 if p else 64}" y="{y}" class="m" font-size="18" font-weight="{fw}" fill="{tc}">{T(t)}</text></g>')
+        y += 34
+    out.append(f'<g class="ty" {delay(.4 + len(lines) * .35)}><text x="64" y="{y + 12}" class="m" font-size="18" font-weight="700" fill="{YEL}">$</text>'
+               f'<rect x="90" y="{y - 3}" width="11" height="20" fill="{YEL}" class="bl"/></g>')
+    H = y + 72
+    svg('terminal', 1200, H, 'whoami: ' + ' '.join(WHOAMI) + ' Now: ' + '; '.join(t.format(prs=n_prs) for t in NOW) + '.', card(1200, H) + f'''
+<rect x="24" y="24" width="1152" height="{H - 48}" rx="14" fill="#121217" stroke="{EDGE}"/>
+<circle cx="50" cy="52" r="6" fill="#ff6b6b"/><circle cx="70" cy="52" r="6" fill="#3a3a42"/><circle cx="90" cy="52" r="6" fill="{YEL}"/>
+<text x="600" y="57" class="m" font-size="14" fill="{MUTE}" text-anchor="middle">{FIRST.lower()}@github: ~</text>
+<line x1="24" y1="76" x2="1176" y2="76" stroke="{EDGE}"/>
+{"".join(out)}''', '.ty{animation:ty .5s steps(18) both}@keyframes ty{from{clip-path:inset(0 100% 0 0)}}.bl{animation:bl 1.1s steps(1) infinite}@keyframes bl{50%{opacity:0}}')
+
+# ---------------------------------------------------------------- open source banner: the repos that merged my work
 def upstream():
-    cols, gap = (1, 0) if NARROW else (2, 48)
-    cw = (R - L - gap * (cols - 1)) / cols
-    body, y = title('Open source'), 114
-    for line in wrap('Pull requests I wrote that maintainers merged into their own projects.', BODY, R - L):
-        body += txt(L, y, line, BODY, SUB)
-        y += BODY * 1.45
-    figs = [(str(n_prs), 'pull requests merged', RED), (str(n_repos), 'repositories', INK),
-            (k(up_stars), 'stars on those repos', INK), ('+' + k(adds), f'lines added, {k(dels)} removed', INK)]
-    per_row = 2 if NARROW else 4
-    col = (R - L) / per_row
-    for i, (big, cap, color) in enumerate(figs):
-        r, c = divmod(i, per_row)
-        x, base = L + c * col + (28 if c else 0), y + 72 + r * 104
-        if c: body += vrule(L + c * col, base - 56, base + 36)
-        body += txt(x - 2, base, big, 58, color, w=600, ls=-1.6) + txt(x, base + 34, cap, CAP, SUB)
-    y += 72 + (len(figs) // per_row - 1) * 104 + 76
-    if regular:
-        body += rule(L, y, R) + txt(L, y + 46, 'Regular contributor', BODY, INK, w=600)
-        for i, r in enumerate(regular[:2]):
-            c, row = i % cols, i // cols
-            x, ry = L + c * (cw + gap), y + 96 + row * 90
-            meta = f'{plural(r["prs"], "pull request")} merged'
-            name, _ = repo_name(x, ry, r['nameWithOwner'], 27, cw - 10)
-            body += name + txt(x, ry + 36, meta, CAP, SUB) + stars_at(x + tw(meta, CAP) + 18, ry + 36, r['stargazerCount'])
-        y += 96 + (math.ceil(len(regular[:2]) / cols) - 1) * 90 + 74
-    body += rule(L, y, R) + txt(L, y + 46, 'Fixes accepted by', BODY, INK, w=600)
-    shown = fixes[:12]
-    rows, pitch, top = math.ceil(len(shown) / cols), CAP * 2.9, y + 66
-    for i, r in enumerate(shown):
-        c, row = divmod(i, rows)
-        x, ry = L + c * (cw + gap), top + row * pitch
-        count = plural(r['prs'], 'PR')
-        room = cw - tw(count, CAP) - stars_w(r['stargazerCount']) - 40
-        name, nw = repo_name(x, ry + pitch * .64, r['nameWithOwner'], CAP, room, 500)
-        body += name + stars_at(x + nw + 14, ry + pitch * .64, r['stargazerCount']) + txt(x + cw, ry + pitch * .64, count, CAP, SUB, anchor='end')
-        if row < rows - 1: body += rule(x, ry + pitch - 1, x + cw)
-    H = top + rows * pitch + 26
-    svg('upstream', W, H, f'Open source: {n_prs} pull requests merged into {n_repos} repositories with {k(up_stars)} stars between them, '
-        f'+{fmt(adds)} and −{fmt(dels)} lines.', card(W, H) + body)
-
-# ---------------------------------------------------------------- recently merged: a table when wide, two-line rows on a phone
-def merges():
-    n = 6
-    body = title('Recently merged')
-    lines_of = lambda p: f'+{k(p["additions"])}  −{k(p["deletions"])}'
-    data = lambda x, y, s, anchor='start': (f'<text x="{x:.1f}" y="{y:.1f}" class="m" font-size="{DATA}" fill="{SUB}"'
-                                            + (f' text-anchor="{anchor}"' if anchor != 'start' else '') + f' xml:space="preserve">{T(s)}</text>')
-    if NARROW:
-        top, pitch = 96, 104
-        for i, p in enumerate(prs[:n]):
-            y = top + i * pitch + 40
-            d, lines = day(dt.date.fromisoformat(p['mergedAt'][:10])), lines_of(p)
-            dx = tw('30 Mar', DATA, 'm') + 18
-            name, _ = repo_name(L + dx, y, p['repository']['nameWithOwner'], CAP, R - L - dx - tw(lines, DATA, 'm') - 24, 500)
-            body += data(L, y, d) + name + data(R, y, lines, 'end')
-            body += txt(L, y + 36, clip(p['title'], BODY, R - L), BODY, INK)
-            if i < n - 1: body += rule(L, top + (i + 1) * pitch - 1, R)
-        H = top + n * pitch + 16
-    else:
-        top, pitch = 128, 58
-        cols = (L, L + 96, L + 400)
-        body += txt(cols[0], top - 16, 'Date', CAP, SUB) + txt(cols[1], top - 16, 'Repository', CAP, SUB) + txt(cols[2], top - 16, 'Pull request', CAP, SUB)
-        body += txt(R, top - 16, 'Lines', CAP, SUB, anchor='end') + rule(L, top - 1, R)
-        for i, p in enumerate(prs[:n]):
-            y, lines = top + i * pitch + 37, lines_of(p)
-            name, _ = repo_name(cols[1], y, p['repository']['nameWithOwner'], CAP, cols[2] - cols[1] - 24, 500)
-            body += data(cols[0], y, day(dt.date.fromisoformat(p['mergedAt'][:10]))) + name
-            body += txt(cols[2], y, clip(p['title'], BODY, R - cols[2] - tw(lines, DATA, 'm') - 40), BODY, INK) + data(R, y, lines, 'end')
-            if i < n - 1: body += rule(L, top + (i + 1) * pitch - 1, R)
-        H = top + n * pitch + 22
-    svg('merges', W, H, 'Recently merged: ' + '; '.join(f'{p["repository"]["nameWithOwner"]}: {p["title"]}' for p in prs[:n]), card(W, H) + body)
-
-# ---------------------------------------------------------------- about: a paragraph, what I'm on now, and the stack (beside it, or below on a phone)
-def about():
-    facts = [('On GitHub', f'since {since:%B %Y}')] + FACTS
-    key_w = max(tw(key, CAP) for key, _ in facts) + 28
-    val_w = max(tw(val, BODY) for _, val in facts)
-    kx = L if NARROW else min(640, R - key_w - val_w)                    # the stack column is as wide as its longest line
-    vx, text_w = kx + key_w, (R - L if NARROW else kx - 84 - L)
-    body, y = title('About'), 136
-    for line in wrap(ABOUT, 24, text_w):
-        body += txt(L, y, line, 24, INK)
-        y += 35
-    y += 34
-    body += txt(L, y, 'Now', BODY, INK, w=600)
-    for t in NOW:
-        for line in wrap(t, BODY, text_w, balanced=False):
-            y += BODY * 1.5
-            body += txt(L, y, line, BODY, SUB)
-    fy = y + 36 if NARROW else 98
-    if NARROW: body += rule(L, fy, R)
-    for i, (key, val) in enumerate(facts):
-        vals = wrap(val, BODY, R - vx, balanced=False)
-        body += txt(kx, fy + 34, key, CAP, SUB) + ''.join(txt(vx, fy + 34 + j * BODY * 1.4, v, BODY, INK) for j, v in enumerate(vals))
-        fy += 54 + (len(vals) - 1) * BODY * 1.4
-        if i < len(facts) - 1: body += rule(kx, fy - 1, R)
-    H = max(y, fy) + (24 if NARROW else 40)
-    if not NARROW: body += vrule(kx - 44, 108, H - 40)
-    svg('about', W, H, f'About: {ABOUT} Now: ' + '; '.join(NOW) + '. ' + '; '.join(f'{a}: {b}' for a, b in facts) + '.', card(W, H) + body)
-
-# ---------------------------------------------------------------- projects: one card each, drawn with half a gutter on the inside edge
-def projects():
-    desc_lines = max(len(wrap(p, BODY, 484)) for _, _, p in PROJECTS)      # every card in the grid gets the same height
-    for i, (repo, kind, pitch) in enumerate(PROJECTS):
-        r = me[f'p{i}']
-        lang = (r['primaryLanguage'] or {'name': 'Code'})['name']
-        pushed = dt.date.fromisoformat(r['pushedAt'][:10])
-        aria = f'{repo}: {pitch} ({kind}, {lang})'
-        if NARROW:                                              # half a phone column: just the name and what it is
-            cw, H, gutter = 340, 150, 8
-            ox = gutter if i % 2 else 0
-            body = card(cw, H, ox) + f'<g transform="translate({ox} 0)">' + txt(26, 66, clip(repo, 34, cw - 52, 's', 600), 34, INK, w=600, ls=-1)
-            body += txt(28, 108, kind, 22, SUB) + arrow(cw - 46, 90, 16, INK, 2.2) + '</g>'
-            svg(f'proj-{repo.lower()}', cw + gutter, H, aria, body)
-            continue
-        cw, gutter, lh = 580, 11, BODY * 1.45
-        foot = 128 + (desc_lines - 1) * lh + 34
-        H = foot + 78
-        ox = gutter if i % 2 else 0
-        body = card(cw, H, ox) + f'<g transform="translate({ox} 0)">' + txt(46, 84, repo, 36, INK, w=600, ls=-1)
-        if r['stargazerCount']: body += stars_at(532 - stars_w(r['stargazerCount']), 82, r['stargazerCount'])
-        body += ''.join(txt(48, 128 + j * lh, t, BODY, SUB) for j, t in enumerate(wrap(pitch, BODY, 484)))
-        body += rule(48, foot, 532) + txt(48, foot + 40, f'{kind}, {lang}, updated {pushed:%b %Y}', CAP, SUB) + arrow(518, foot + 27, 13, INK) + '</g>'
-        svg(f'proj-{repo.lower()}', cw + gutter, H, aria, body)
-
-# ---------------------------------------------------------------- README: generated, so the alt text always carries the same numbers
-def readme():
-    def pic(name, alt, attr='width="100%"', href=None, narrow=True):
-        src = lambda media, file: f'<source media="{media}" srcset="img/{file}.svg">'
-        img = ('<picture>' + (src(f'(prefers-color-scheme: dark) and {PHONE}', f'{name}-narrow') if narrow else '')
-               + src('(prefers-color-scheme: dark)', name) + (src(PHONE, f'{name}-narrow-light') if narrow else '')
-               + f'<img src="img/{name}-light.svg" {attr} alt="{A(alt)}"></picture>')
-        return f'<a href="{A(href)}">{img}</a>' if href else img
-    x = f'https://x.com/{X_HANDLE}'
-    button = lambda name, alt, href: pic(name, alt, 'height="44"', href, narrow=False)
-    projects = [pic(f'proj-{repo.lower()}', f'{repo}: {pitch}', 'width="50%"', f'https://github.com/{LOGIN}/{repo}') for repo, _, pitch in PROJECTS]
-    parts = [
-        pic('hero', f'{NAME}. {INTRO} {PROOF}'),
-        button('btn-prs', f'{n_prs} merged pull requests', SEARCH_URL) + button('btn-x', f'X @{X_HANDLE}', x)
-        + button('btn-repos', 'All repositories', f'https://github.com/{LOGIN}?tab=repositories&type=source'),
-        pic('upstream', f'Open source: {n_prs} pull requests merged into {n_repos} repositories with {k(up_stars)} stars between them. '
-            f'Regular contributor to ' + ', '.join(f'{r["nameWithOwner"]} ({r["prs"]})' for r in regular)
-            + f'. Fixes accepted by {", ".join(r["nameWithOwner"] for r in fixes)}.', href=SEARCH_URL),
-        pic('merges', 'Recently merged: ' + '; '.join(f'{p["repository"]["nameWithOwner"]}, {p["title"]}' for p in prs[:6]),
-            href=SEARCH_URL + '&s=updated&o=desc'),
-        f'<a href="{A(SEARCH_URL)}">All {n_prs} merged pull requests</a>',
-        pic('about', f'About: {ABOUT} Now: ' + '; '.join(NOW) + '.'),
-        projects[0] + projects[1],
-        projects[2] + projects[3],
-        f'Say hi on <a href="{x}">X</a>.<br><sub>Drawn by <a href="draw.py">draw.py</a> from live GitHub data, last updated {day(today)} {today.year}.</sub>',
-    ]
-    with open('README.md', 'w') as fh: fh.write('\n\n'.join(f'<p>{p}</p>' for p in parts) + '\n')
+    W, H = 1200, 440
+    tiles = []
+    label = lambda r: r['nameWithOwner'] if r['name'] == 'ai' else r['name']
+    famous = [r for r in by_stars if tw(label(r), 17, 'm', 700) <= 140][:6]    # names that fit a tile at full size
+    for i, r in enumerate(famous):
+        x, name, size = 48 + i * 186, label(r), 17
+        tiles.append(f'''<g class="up" {delay(.35 + i * .06)}><rect x="{x}" y="292" width="170" height="78" rx="12" fill="#15151a" stroke="{EDGE}"/>
+<text x="{x + 16}" y="324" class="m" font-size="{size:.1f}" font-weight="700" fill="{INK}">{T(name)}</text>
+{star(x + 22, 343, 6, MUTE)}<text x="{x + 34}" y="348" class="m" font-size="13" fill="{SUB2}">{k(r['stargazerCount'])} · {r['prs']} PR{'s' if r['prs'] > 1 else ''}</text></g>''')
+    svg('upstream', W, H, f'Open source since {first_merge:%b %Y}: {n_prs} pull requests merged into {len(repos)} repositories, including '
+        + ', '.join(r['nameWithOwner'] for r in famous) + '.', card(W, H) + f'''
+<text x="48" y="70" class="m up" font-size="15" font-weight="700" fill="{YEL}" letter-spacing="1">OPEN SOURCE · SINCE {f'{first_merge:%b %Y}'.upper()}</text>
+<text x="46" y="132" class="s up" font-size="52" font-weight="800" letter-spacing="-1.8" fill="{INK}" {delay(.08)}>{n_prs} pull requests merged upstream</text>
+<text x="48" y="184" class="s up" font-size="21" fill="{SUB2}" {delay(.16)}>{T(BANNER[0])}</text>
+<text x="48" y="214" class="s up" font-size="21" fill="{SUB2}" {delay(.16)}>{T(BANNER[1])}</text>
+<text x="48" y="264" class="m up" font-size="14" fill="{MUTE}" {delay(.25)}>the best-known repos that merged my work</text>
+{"".join(tiles)}
+<text x="1152" y="410" class="m up" font-size="15" font-weight="700" fill="{YEL}" text-anchor="end" {delay(.7)}>all {n_prs} merged PRs →</text>''')
 
 # ---------------------------------------------------------------- embed the fonts, subset to the glyphs each card uses
-def face(family, path, text, weight):
-    f = TTFont(path)
-    s = subset.Subsetter(subset.Options(flavor='woff2', layout_features=['kern', 'liga']))
-    s.populate(text=text)
-    s.subset(f)
-    b = io.BytesIO(); f.flavor = 'woff2'; f.save(b)
-    return "@font-face{font-family:'%s';src:url(data:font/woff2;base64,%s) format('woff2');font-weight:%s}" % (family, base64.b64encode(b.getvalue()).decode(), weight)
-
 def embed(svg_text):
     body = re.sub(r'<(style|title)>.*?</\1>', '', svg_text, flags=re.S)
+    text = html.unescape(''.join(re.findall(r'>([^<>]+)<', body))) + ' …'
     used = {c for attr in re.findall(r'class="([^"]+)"', body) for c in attr.split()}
-    text = lambda cls: html.unescape(''.join(re.findall(r'class="%s"[^>]*>([^<]*)<' % cls, body) + re.findall(r'<tspan[^>]*>([^<]*)<', body))) + ' …'
-    faces = [face('FG', SANS, text('s'), '400 700')] if 's' in used else []
-    if 'm' in used: faces.append(face('PM', MONO, text('m'), '400'))
+    faces = []
+    for cls, (family, path) in FONTS.items():
+        if cls not in used: continue
+        f = TTFont(path)
+        s = subset.Subsetter(subset.Options(flavor='woff2', layout_features=['kern']))
+        s.populate(text=text)
+        s.subset(f)
+        b = io.BytesIO(); f.flavor = 'woff2'; f.save(b)
+        faces.append("@font-face{font-family:'%s';src:url(data:font/woff2;base64,%s) format('woff2');font-weight:100 900}" % (family, base64.b64encode(b.getvalue()).decode()))
     return svg_text.replace('/*FONTS*/', ''.join(faces))
 
 if __name__ == '__main__':
-    for THEME in THEMES:
-        use(THEME)
-        layout(False)
-        button('btn-prs', 'Merged PRs', str(n_prs), True)
-        button('btn-x', 'X', '@' + X_HANDLE, False)
-        button('btn-repos', 'All repositories', '', False, gap=0)
-        for narrow in (False, True):
-            layout(narrow)
-            hero(); upstream(); merges(); about(); projects()
+    hero()
+    button('btn-prs', 'Merged PRs', str(n_prs), True)
+    button('btn-x', 'X', '@' + X_HANDLE, False)
+    button('btn-repos', 'Projects', '', False)
+    stats(); top_repos(); heatmap(); months_card(); terminal(); upstream()
     os.makedirs('img', exist_ok=True)
     for f in os.listdir('img'):
         if f.endswith('.svg') and f[:-4] not in OUT: os.remove(f'img/{f}')
     for name, s in OUT.items():
         with open(f'img/{name}.svg', 'w') as fh: fh.write(embed(s))
-    readme()
-    print(f'{len(OUT)} cards + README · {n_prs} PRs merged into {n_repos} repos · {len(regular)} regular, {len(fixes)} fixes')
+    print(f'drawn {today} · {cal["totalContributions"]} contributions · {n_prs} PRs into {len(repos)} repos · top month {months[peak]}')
