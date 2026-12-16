@@ -11,7 +11,7 @@ logging.getLogger('fontTools').setLevel(logging.ERROR)
 # ---------------------------------------------------------------- about me (edit freely)
 LOGIN = 'jaydeep-pipaliya'
 FIRST = 'Jaydeep'
-X_HANDLE = 'jaydeeppipaliya'
+X_HANDLE = 'jaydeepipaliya'
 TAGLINE = 'Full-stack engineer. I build AI agents and fix the open source tools I use.'
 CHIPS = [('full-stack engineer', True), ('AI agents', False), ('{prs} PRs merged upstream', False)]
 STICKER = '@' + X_HANDLE
