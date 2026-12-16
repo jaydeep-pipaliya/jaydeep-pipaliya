@@ -1,8 +1,8 @@
-<a href="https://x.com/jaydeeppipaliya"><img src="img/hero.svg" width="100%" alt="Hi, I'm Jaydeep. Full-stack engineer. I build AI agents and fix the open source tools I use."></a>
+<a href="https://x.com/jaydeepipaliya"><img src="img/hero.svg" width="100%" alt="Hi, I'm Jaydeep. Full-stack engineer. I build AI agents and fix the open source tools I use."></a>
 
 <p align="center">
   <a href="https://github.com/search?q=is%3Apr+is%3Amerged+author%3Ajaydeep-pipaliya+-user%3Ajaydeep-pipaliya&type=pullrequests"><img src="img/btn-prs.svg" height="40" alt="Merged pull requests"></a>
-  <a href="https://x.com/jaydeeppipaliya"><img src="img/btn-x.svg" height="40" alt="X @jaydeepipaliya"></a>
+  <a href="https://x.com/jaydeepipaliya"><img src="img/btn-x.svg" height="40" alt="X @jaydeepipaliya"></a>
   <a href="https://github.com/jaydeep-pipaliya?tab=repositories&type=source"><img src="img/btn-repos.svg" height="40" alt="Projects"></a>
 </p>
 
