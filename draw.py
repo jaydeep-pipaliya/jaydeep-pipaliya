@@ -297,6 +297,7 @@ def embed(svg_text):
 if __name__ == '__main__':
     hero()
     button('btn-prs', 'Merged PRs', str(n_prs), True)
+    button('btn-site', 'Website', 'itsjaydeep.com', False)
     button('btn-x', 'X', '@' + X_HANDLE, False)
     button('btn-repos', 'Projects', '', False)
     stats(); top_repos(); heatmap(); months_card(); terminal(); upstream()
